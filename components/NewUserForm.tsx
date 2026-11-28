@@ -2,7 +2,8 @@
 import React, { useState, useEffect } from 'react';
 
 interface NewUserFormProps {
-  chatId: string;
+  chatId?: string;
+  onAuthorize?: (phone: string) => Promise<{ found: boolean }>;
   onSubmit: (phone: string) => Promise<void>;
 }
 
@@ -25,9 +26,18 @@ const ROTATING_BENEFITS = [
     }
 ];
 
-const NewUserForm: React.FC<NewUserFormProps> = ({ chatId, onSubmit }) => {
+const formatDisplayPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, '').slice(0, 10);
+  if (!digits) return '';
+  if (digits.length <= 3) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
+  if (digits.length <= 8) return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6, 8)}-${digits.slice(8, 10)}`;
+};
+
+const NewUserForm: React.FC<NewUserFormProps> = ({ chatId, onAuthorize, onSubmit }) => {
   const [phone, setPhone] = useState('');
-  const [status, setStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'submitting' | 'not_found' | 'success' | 'error'>('idle');
   const [error, setError] = useState('');
 
   // State for rotating benefits
@@ -46,22 +56,72 @@ const NewUserForm: React.FC<NewUserFormProps> = ({ chatId, onSubmit }) => {
     return () => clearInterval(interval);
   }, []);
 
+  const getCleanPhone = () => {
+    return phone.replace(/\D/g, '').slice(0, 10);
+  };
+
+  const getFullPhone = () => {
+    const clean = getCleanPhone();
+    return clean ? `+7${clean}` : '';
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length < 10 || cleanPhone.length > 15) {
-      setError('Пожалуйста, введите корректный номер');
+    const cleanDigits = getCleanPhone();
+    if (cleanDigits.length < 10) {
+      setError('Пожалуйста, введите полный номер телефона');
       return;
     }
+
+    const fullPhone = `+7${cleanDigits}`;
     setError('');
+
+    // If user was already marked as not found, this submit means "Оставить заявку"
+    if (status === 'not_found') {
+      setStatus('submitting');
+      try {
+        await onSubmit(fullPhone);
+        setStatus('success');
+      } catch (err) {
+        setStatus('error');
+        setError(err instanceof Error ? err.message : 'Ошибка связи. Попробуйте позже.');
+      }
+      return;
+    }
+
+    // Attempt authorization if onAuthorize is provided
+    if (onAuthorize) {
+      setStatus('submitting');
+      try {
+        const result = await onAuthorize(fullPhone);
+        if (result && result.found) {
+          // Authorized successfully, parent handles view transition
+          return;
+        } else {
+          setStatus('not_found');
+          setError('Договор с таким номером не найден в базе активных клиентов. Вы можете оставить заявку на хранение или проверить правильность номера.');
+        }
+      } catch (err) {
+        setStatus('error');
+        setError(err instanceof Error ? err.message : 'Ошибка связи при проверке номера. Попробуйте позже.');
+      }
+      return;
+    }
+
+    // Default registration flow
     setStatus('submitting');
     try {
-      await onSubmit(phone);
+      await onSubmit(fullPhone);
       setStatus('success');
     } catch (err) {
       setStatus('error');
       setError(err instanceof Error ? err.message : 'Ошибка связи. Попробуйте позже.');
     }
+  };
+
+  const handleResetNotFound = () => {
+    setStatus('idle');
+    setError('');
   };
   
   if (status === 'success') {
@@ -204,27 +264,36 @@ const NewUserForm: React.FC<NewUserFormProps> = ({ chatId, onSubmit }) => {
           
           <div className="bg-tg-secondary-bg rounded-t-[30px] shadow-[0_-10px_40px_rgba(0,0,0,0.1)] p-6 pb-8 border-t border-tg-hint/10">
              <div className="max-w-md mx-auto">
-               <div className="text-center px-1">
-                        <p className="text-[11px] text-tg-hint font-medium leading-tight">
-                            Пока вы читали, мы создали для Вас Личный кабинет
-                        </p>
-                    </div>
-                <div className="text-center mb-4">
-                    <p className="text-sm font-medium text-tg-text">Введите номер телефона</p>
+                <div className="text-center px-1">
+                    <p className="text-[11px] text-tg-hint font-medium leading-tight">
+                        {status === 'not_found'
+                          ? 'Хотите стать клиентом сервиса «Отель Шин»?'
+                          : 'Личный кабинет клиента «Отель Шин»'}
+                    </p>
+                </div>
+                <div className="text-center mb-3">
+                    <p className="text-sm font-semibold text-tg-text">
+                        {status === 'not_found'
+                          ? 'Оставить заявку на сезонное хранение'
+                          : 'Введите номер телефона для входа'}
+                    </p>
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-3">
                     <div className="relative group">
                         <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                             <span className="text-tg-hint group-focus-within:text-tg-link transition-colors">🇷🇺 +7</span>
+                             <span className="text-tg-hint group-focus-within:text-tg-link transition-colors font-medium">🇷🇺 +7</span>
                         </div>
                         <input
                         type="tel"
-                        value={phone}
+                        value={formatDisplayPhone(phone)}
                         onChange={(e) => {
-                            // Форматирование на лету (простое)
-                            const val = e.target.value.replace(/^(\+7|8)/, '').replace(/\D/g, '');
+                            const val = e.target.value.replace(/^(\+7|8)/, '').replace(/\D/g, '').slice(0, 10);
                             setPhone(val);
+                            if (status === 'not_found') {
+                                setStatus('idle');
+                                setError('');
+                            }
                         }}
                         placeholder="(999) 000-00-00"
                         className={`w-full pl-20 pr-4 py-4 bg-tg-bg border-2 rounded-2xl text-xl font-bold tracking-wide text-tg-text placeholder-tg-hint/30 focus:outline-none transition-all
@@ -237,20 +306,48 @@ const NewUserForm: React.FC<NewUserFormProps> = ({ chatId, onSubmit }) => {
                     </div>
 
                     {error && (
-                        <div className="text-center text-red-500 text-sm font-medium animate-pulse">
+                        <div className="text-center text-red-500 text-xs sm:text-sm font-medium p-2 rounded-xl bg-red-500/10 border border-red-500/20">
                             {error}
                         </div>
                     )}
-                    
-                   
 
-                    <button 
-                        type="submit" 
-                        disabled={status === 'submitting' || phone.length < 10}
-                        className="w-full bg-tg-button text-tg-button-text font-bold text-lg py-4 rounded-2xl shadow-lg shadow-tg-button/30 hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                    >
-                        {status === 'submitting' ? 'Входим...' : 'Войти'}
-                    </button>
+                    {status === 'not_found' ? (
+                        <div className="space-y-2">
+                            <button 
+                                type="submit" 
+                                disabled={status === 'submitting'}
+                                className="w-full bg-green-600 text-white font-bold text-base py-3.5 rounded-2xl shadow-lg shadow-green-600/30 hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
+                            >
+                                <CheckIcon className="w-5 h-5 text-white" />
+                                <span>Оставить заявку на хранение</span>
+                            </button>
+                            <button 
+                                type="button" 
+                                onClick={handleResetNotFound}
+                                className="w-full bg-transparent hover:bg-tg-bg text-tg-hint font-medium text-xs py-2 rounded-xl transition-all"
+                            >
+                                ← Ввести другой номер телефона
+                            </button>
+                        </div>
+                    ) : (
+                        <button 
+                            type="submit" 
+                            disabled={status === 'submitting' || getCleanPhone().length < 10}
+                            className="w-full bg-tg-button text-tg-button-text font-bold text-lg py-4 rounded-2xl shadow-lg shadow-tg-button/30 hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                        >
+                            {status === 'submitting' ? (
+                              <span className="flex items-center gap-2">
+                                <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                </svg>
+                                Проверяем договор...
+                              </span>
+                            ) : (
+                              'Войти в кабинет'
+                            )}
+                        </button>
+                    )}
                     
                     <p className="text-[10px] text-center text-tg-hint/50 leading-tight px-4 pt-1">
                         Нажимая кнопку, вы принимаете условия публичной оферты сервиса OtelShin

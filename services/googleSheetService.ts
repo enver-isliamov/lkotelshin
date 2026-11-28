@@ -97,6 +97,48 @@ export async function fetchAllSheetData<T>(sheetName: 'WebBase' | 'Archive' | '�
 
 
 /**
+ * Helper to normalize phone number string into the last 10 digits for consistent matching
+ */
+export function normalizePhone(phone: string): string {
+  if (!phone) return '';
+  const digits = String(phone).replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+/**
+ * Fetches data from a sheet for a specific Phone number (and optionally matches name/chatId).
+ * @param sheetName The name of the sheet to fetch from ('WebBase' | 'Archive').
+ * @param phone The user's phone number.
+ * @param clientName Optional client name to help find archive records if phone is blank in Archive.
+ * @param chatId Optional Telegram chat ID if known.
+ * @returns A promise that resolves to an array of matching records.
+ */
+export async function fetchSheetDataByPhone<T>(
+  sheetName: 'WebBase' | 'Archive',
+  phone: string,
+  clientName?: string,
+  chatId?: string
+): Promise<T[]> {
+  const cleanPhone = normalizePhone(phone);
+  let url = `${APPS_SCRIPT_URL}?sheet=${sheetName}&phone=${encodeURIComponent(cleanPhone)}&chatId=${encodeURIComponent(chatId || cleanPhone)}&_=${new Date().getTime()}`;
+  if (clientName) {
+    url += `&clientName=${encodeURIComponent(clientName)}`;
+  }
+
+  const data = await handleApiResponse<T>(
+    fetch(url, { method: 'GET', redirect: 'follow' }),
+    `получение данных по номеру телефона с листа ${sheetName}`
+  );
+
+  // Apply normalization only for Client Data (WebBase)
+  if (sheetName === 'WebBase') {
+    return normalizeClientData(data) as unknown as T[];
+  }
+
+  return data;
+}
+
+/**
  * Fetches data from a sheet for a specific Chat ID.
  * @param sheetName The name of the sheet to fetch from.
  * @param chatId The Chat ID to filter by.
@@ -165,14 +207,18 @@ export async function updateConfig(key: string, value: any): Promise<{result: st
 
 /**
  * Adds a new user to the 'WebBase' sheet.
- * @param chatId The user's Telegram Chat ID.
- * @param phone The user's phone number.
+ * @param chatIdOrPhone The user's Telegram Chat ID, or phone number if chatId is omitted.
+ * @param phoneArg Optional phone number when first argument is chatId.
  * @returns A promise that resolves to the result of the operation.
  */
-export async function addNewUser(chatId: string, phone: string): Promise<{result: string}> {
-   if ((APPS_SCRIPT_URL as string) === 'ВАШ_URL_СКРИПТА' || !APPS_SCRIPT_URL) {
+export async function addNewUser(chatIdOrPhone: string, phoneArg?: string): Promise<{result: string}> {
+  if ((APPS_SCRIPT_URL as string) === 'ВАШ_URL_СКРИПТА' || !APPS_SCRIPT_URL) {
     throw new Error('URL-адрес Google Apps Script не настроен.');
   }
+
+  const phone = phoneArg || chatIdOrPhone;
+  const chatId = phoneArg ? chatIdOrPhone : ('web_' + normalizePhone(phone));
+
   try {
     const response = await fetch(APPS_SCRIPT_URL, {
       method: 'POST',

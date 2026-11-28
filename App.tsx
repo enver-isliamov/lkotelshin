@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { fetchAllSheetData, addNewUser, fetchConfig, updateConfig, fetchSheetDataByChatId } from './services/googleSheetService';
+import { fetchAllSheetData, addNewUser, fetchConfig, updateConfig, fetchSheetDataByChatId, fetchSheetDataByPhone } from './services/googleSheetService';
 import { ClientData, OrderHistory } from './types';
 import { ADMIN_CHAT_ID, APPS_SCRIPT_URL, WEB_BASE_COLUMNS, DEMO_CHAT_ID, DEFAULT_VISIBLE_CLIENT_FIELDS } from './constants';
 import ClientDashboard from './components/ClientDashboard';
@@ -82,8 +82,15 @@ const App: React.FC = () => {
   const [allClients, setAllClients] = useState<ClientData[]>([]);
   const [allHistory, setAllHistory] = useState<OrderHistory[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
+  const [userPhone, setUserPhone] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('lk_auth_phone') || null;
+    } catch {
+      return null;
+    }
+  });
   const [isDemoMode, setIsDemoMode] = useState(false);
-  const [authStatus, setAuthStatus] = useState<'pending' | 'success' | 'error'>('pending');
+  const [authStatus, setAuthStatus] = useState<'pending' | 'success' | 'unauthorized' | 'error'>('pending');
   const [authErrorMessage, setAuthErrorMessage] = useState<string>('');
   
   // State for admin viewing a specific client
@@ -99,7 +106,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
-    // Mini App Environment: Check for initData which is always present
+    // Mini App Environment: Check for initData which is always present in Telegram
     if (tg && tg.initData) {
         tg.ready();
         if (tg.initDataUnsafe?.user?.id) {
@@ -110,21 +117,32 @@ const App: React.FC = () => {
             setAuthStatus('error');
         }
     } 
-    // Web (Browser for testing) Environment
+    // Web (Browser) Environment
     else {
-        console.warn("Running in browser/test mode. Use ?clientId=... to test a specific user.");
         const urlParams = new URLSearchParams(window.location.search);
         const clientId = urlParams.get('clientId');
-        setUserId(clientId || DEMO_CHAT_ID); // Default to demo if no clientId
-        setAuthStatus('success');
+        if (clientId) {
+            setUserId(clientId);
+            setAuthStatus('success');
+        } else {
+            const savedPhone = localStorage.getItem('lk_auth_phone');
+            if (savedPhone) {
+                setUserPhone(savedPhone);
+                setAuthStatus('success');
+            } else {
+                // Not authorized: show landing page with phone login instead of demo data
+                setAuthStatus('unauthorized');
+                setIsLoading(false);
+            }
+        }
     }
   }, []);
   
   const isAdmin = useMemo(() => userId === ADMIN_CHAT_ID, [userId]);
 
   useEffect(() => {
-    // This effect now depends on authStatus. It will only run after we have a userId.
-    if (authStatus !== 'success' || !userId) {
+    // This effect runs only when authorized
+    if (authStatus !== 'success' || (!userId && !userPhone)) {
         setIsLoading(false);
         return;
     }
@@ -153,7 +171,7 @@ const App: React.FC = () => {
         
         setIsDemoMode(false);
 
-        if (isAdmin) {
+        if (isAdmin && userId) {
             // Admin fetches all data, passing their userId for authentication
             const [webBaseData, archiveData] = await Promise.all([
                 fetchAllSheetData<ClientData>('WebBase', userId),
@@ -163,19 +181,44 @@ const App: React.FC = () => {
             setAllHistory(archiveData);
             return;
         }
-        
-        // Regular user fetches only their specific data
-        const [clientResult, historyResult] = await Promise.all([
-            fetchSheetDataByChatId<ClientData>('WebBase', userId),
-            fetchSheetDataByChatId<OrderHistory>('Archive', userId)
-        ]);
 
-        if (clientResult && clientResult.length > 0) {
-            setClientData(clientResult[0]);
-            setOrderHistory(historyResult);
-            setIsNewUser(false);
-        } else {
-            setIsNewUser(true);
+        // Web user authenticated by phone number
+        if (userPhone && !userId) {
+            const clientResult = await fetchSheetDataByPhone<ClientData>('WebBase', userPhone);
+            if (clientResult && clientResult.length > 0) {
+                const client = clientResult[0];
+                setClientData(client);
+                const historyResult = await fetchSheetDataByPhone<OrderHistory>(
+                    'Archive',
+                    userPhone,
+                    client['Имя клиента'],
+                    client['Chat ID']
+                );
+                setOrderHistory(historyResult);
+                setIsNewUser(false);
+            } else {
+                // Client not found (e.g. removed from sheet), reset stored auth
+                localStorage.removeItem('lk_auth_phone');
+                setUserPhone(null);
+                setAuthStatus('unauthorized');
+            }
+            return;
+        }
+        
+        // Regular Telegram or clientId user fetches only their specific data
+        if (userId) {
+            const [clientResult, historyResult] = await Promise.all([
+                fetchSheetDataByChatId<ClientData>('WebBase', userId),
+                fetchSheetDataByChatId<OrderHistory>('Archive', userId)
+            ]);
+
+            if (clientResult && clientResult.length > 0) {
+                setClientData(clientResult[0]);
+                setOrderHistory(historyResult);
+                setIsNewUser(false);
+            } else {
+                setIsNewUser(true);
+            }
         }
 
       } catch (e) {
@@ -187,7 +230,7 @@ const App: React.FC = () => {
     };
     
     loadData();
-  }, [userId, isAdmin, authStatus]);
+  }, [userId, userPhone, isAdmin, authStatus]);
   
   const handleAdminSelectClient = (client: ClientData) => {
     setViewingClient(client);
@@ -206,15 +249,50 @@ const App: React.FC = () => {
     setError(null); // Clear any client-specific errors
   };
 
-  const handleNewUserSubmit = async (phone: string) => {
-    if (!userId) {
-      throw new Error("User ID is not available for submission.");
+  const handlePhoneAuthorize = async (phone: string) => {
+    try {
+      const clientResult = await fetchSheetDataByPhone<ClientData>('WebBase', phone);
+      if (clientResult && clientResult.length > 0) {
+        const client = clientResult[0];
+        localStorage.setItem('lk_auth_phone', phone);
+        setUserPhone(phone);
+        setClientData(client);
+
+        const historyResult = await fetchSheetDataByPhone<OrderHistory>(
+          'Archive',
+          phone,
+          client['Имя клиента'],
+          client['Chat ID']
+        );
+        setOrderHistory(historyResult);
+        setAuthStatus('success');
+        setIsLoading(false);
+        return { found: true, client };
+      }
+      return { found: false };
+    } catch (e) {
+      console.error('Phone auth error:', e);
+      throw e;
     }
-    await addNewUser(userId, phone);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('lk_auth_phone');
+    setUserPhone(null);
+    setUserId(null);
+    setClientData(null);
+    setOrderHistory([]);
+    setIsDemoMode(false);
+    setAuthStatus('unauthorized');
+  };
+
+  const handleNewUserSubmit = async (phone: string) => {
+    const targetId = userId || phone;
+    await addNewUser(targetId, phone);
     
     // After successful submission, create a temporary client object to show the dashboard
     const newClientRecord: ClientData = {
-        'Chat ID': userId,
+        'Chat ID': targetId,
         'Телефон': phone,
         'Имя клиента': 'Новый клиент',
         'Статус сделки': 'Ожидает обработки',
@@ -234,14 +312,17 @@ const App: React.FC = () => {
         'Долг': '', 
         'Договор': '', 
         'Адрес клиента': '', 
-        'Источник трафика': 'Новая заявка',
+        'Источник трафика': 'Новая заявка с сайта',
         'DOT CODE': '',
         'Размер шин': '',
         'Сезон': ''
     };
+    localStorage.setItem('lk_auth_phone', phone);
+    setUserPhone(phone);
     setClientData(newClientRecord);
     setOrderHistory([]);
-    setIsNewUser(false); // This will switch the view to ClientDashboard
+    setIsNewUser(false);
+    setAuthStatus('success');
   };
   
   const handleConfigSave = async (fields: string[]) => {
@@ -257,8 +338,23 @@ const App: React.FC = () => {
      return <ErrorMessage type="auth" message={authErrorMessage} />;
   }
 
+  if (authStatus === 'unauthorized') {
+    return (
+      <NewUserForm 
+        onAuthorize={handlePhoneAuthorize} 
+        onSubmit={handleNewUserSubmit} 
+      />
+    );
+  }
+
   if (isNewUser && userId && !isAdmin) {
-    return <NewUserForm chatId={userId} onSubmit={handleNewUserSubmit} />;
+    return (
+      <NewUserForm 
+        chatId={userId} 
+        onAuthorize={handlePhoneAuthorize} 
+        onSubmit={handleNewUserSubmit} 
+      />
+    );
   }
 
   if (error && !isAdmin) {
@@ -276,6 +372,7 @@ const App: React.FC = () => {
             orderHistory={viewingClientHistory}
             isDemo={false} // Never demo mode when admin is viewing
             onBack={handleAdminBack}
+            onLogout={handleLogout}
             visibleFields={visibleFields}
           />
         ) : (
@@ -294,6 +391,7 @@ const App: React.FC = () => {
           clientData={clientData} 
           orderHistory={orderHistory} 
           isDemo={isDemoMode}
+          onLogout={userPhone || isDemoMode ? handleLogout : undefined}
           visibleFields={visibleFields}
         />
       )}

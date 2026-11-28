@@ -12,6 +12,7 @@ interface ClientDashboardProps {
   isLoading: boolean;
   isDemo?: boolean;
   onBack?: () => void;
+  onLogout?: () => void;
 }
 
 const HeaderSkeleton: React.FC = () => (
@@ -101,7 +102,7 @@ const CompactFooterButton: React.FC<{
 );
 
 
-const ClientDashboard: React.FC<ClientDashboardProps> = ({ clientData, orderHistory, isDemo, onBack, visibleFields, isLoading }) => {
+const ClientDashboard: React.FC<ClientDashboardProps> = ({ clientData, orderHistory, isDemo, onBack, onLogout, visibleFields, isLoading }) => {
   const [showArchive, setShowArchive] = useState(false);
   const visibleSet = useMemo(() => new Set(visibleFields), [visibleFields]);
 
@@ -183,6 +184,18 @@ const ClientDashboard: React.FC<ClientDashboardProps> = ({ clientData, orderHist
                         <div className="bg-tg-secondary-bg border border-tg-hint/20 px-2 py-1 rounded-md flex items-center text-xs text-tg-hint font-medium" role="alert">
                           <span>Демо режим</span>
                         </div>
+                    )}
+                    {onLogout && (
+                        <button
+                          onClick={onLogout}
+                          className="bg-tg-secondary-bg hover:bg-tg-bg active:scale-95 border border-tg-hint/20 px-2.5 py-1 rounded-lg text-xs text-tg-hint hover:text-tg-text font-medium flex items-center gap-1.5 transition-all shadow-sm"
+                          title="Выйти из личного кабинета"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                          </svg>
+                          <span>Выйти</span>
+                        </button>
                     )}
                 </div>
             </div>

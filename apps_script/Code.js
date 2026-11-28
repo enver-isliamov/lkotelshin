@@ -112,10 +112,11 @@ function doGet(e) {
       return createJsonResponse(config);
     }
 
-    // SECURITY CHECK: Require chatId for any data access
+    // SECURITY CHECK: Require chatId or phone for any data access
     const reqChatId = e.parameter.chatId;
-    if (!reqChatId) {
-      return createJsonResponse({ error: 'Access Denied. Chat ID required.' });
+    const reqPhone = e.parameter.phone;
+    if (!reqChatId && !reqPhone) {
+      return createJsonResponse({ error: 'Access Denied. Chat ID or Phone required.' });
     }
 
     const sheetName = e.parameter.sheet || 'WebBase';
@@ -135,6 +136,8 @@ function doGet(e) {
     // Trim headers to prevent issues with leading/trailing whitespace.
     const headers = values.shift().map(h => h.trim());
     const chatIdColumnIndex = headers.indexOf('Chat ID');
+    const phoneColumnIndex = headers.indexOf('Телефон');
+    const clientNameIndex = headers.indexOf('Имя клиента');
     
     const data = values.map((row) => {
       const obj = {};
@@ -147,23 +150,46 @@ function doGet(e) {
       return obj;
     });
 
+    // Helper to normalize phone numbers (keep last 10 digits for matching)
+    function normalizePhone(str) {
+      if (!str) return '';
+      const digits = String(str).replace(/\D/g, '');
+      return digits.length >= 10 ? digits.slice(-10) : digits;
+    }
+
     // SECURITY LOGIC:
     // 1. If the requested Chat ID matches the ADMIN_CHAT_ID (from Script Properties), return EVERYTHING.
-    // 2. Otherwise, return ONLY the data matching the requested Chat ID.
-    
-    if (ADMIN_CHAT_ID && String(reqChatId) === String(ADMIN_CHAT_ID)) {
-       // Admin access: Return all data
+    if (ADMIN_CHAT_ID && reqChatId && String(reqChatId) === String(ADMIN_CHAT_ID)) {
        return createJsonResponse(data);
-    } else {
-       // User access: Filter by their ID
-       if (chatIdColumnIndex !== -1) {
-         const filteredData = data.filter(row => String(row['Chat ID']) === String(reqChatId));
-         return createJsonResponse(filteredData);
-       } else {
-         // Should not happen if sheet structure is correct, but fail safe.
+    }
+
+    // 2. Filter by Phone number (for website login)
+    if (reqPhone) {
+       const targetPhone = normalizePhone(reqPhone);
+       const reqClientName = (e.parameter.clientName || '').trim().toLowerCase();
+       if (!targetPhone) {
          return createJsonResponse([]);
        }
+
+       const filteredData = data.filter(row => {
+         const rowPhone = normalizePhone(row['Телефон']);
+         if (rowPhone && rowPhone === targetPhone) return true;
+         const rowChatIdPhone = normalizePhone(row['Chat ID']);
+         if (rowChatIdPhone && rowChatIdPhone === targetPhone) return true;
+         if (reqChatId && chatIdColumnIndex !== -1 && String(row['Chat ID']) === String(reqChatId)) return true;
+         if (sheetName === 'Archive' && reqClientName && row['Имя клиента'] && String(row['Имя клиента']).trim().toLowerCase() === reqClientName) return true;
+         return false;
+       });
+       return createJsonResponse(filteredData);
     }
+
+    // 3. User access: Filter by their Chat ID (for Telegram Mini App)
+    if (reqChatId && chatIdColumnIndex !== -1) {
+       const filteredData = data.filter(row => String(row['Chat ID']) === String(reqChatId));
+       return createJsonResponse(filteredData);
+    }
+
+    return createJsonResponse([]);
 
   } catch (error) {
     return createJsonResponse({ error: error.message });
@@ -183,10 +209,12 @@ function doPost(e) {
     const requestData = JSON.parse(e.postData.contents);
     
     if (requestData.action === 'addUser') {
-      const { chatId, phone } = requestData;
+      const phone = requestData.phone;
+      const cleanDigits = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+      const chatId = requestData.chatId || (cleanDigits ? 'web_' + cleanDigits : ('web_' + Date.now()));
       
-      if (!chatId || !phone) {
-        return createJsonResponse({ error: 'Требуется Chat ID и номер телефона.' });
+      if (!phone) {
+        return createJsonResponse({ error: 'Требуется номер телефона.' });
       }
       
       const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
@@ -205,11 +233,18 @@ function doPost(e) {
         return createJsonResponse({ error: 'Не найдены обязательные колонки "Chat ID" или "Телефон" в листе "WebBase".' });
       }
       
-      // Check if user already exists
+      // Check if user already exists by Chat ID or phone
       const data = sheet.getDataRange().getValues();
-      const existingUser = data.find(row => row[chatIdColIndex] == chatId);
+      const existingUser = data.find(row => {
+        if (chatId && row[chatIdColIndex] == chatId) return true;
+        if (cleanDigits) {
+          const rowDigits = String(row[phoneColIndex] || '').replace(/\D/g, '').slice(-10);
+          if (rowDigits && rowDigits === cleanDigits) return true;
+        }
+        return false;
+      });
       if(existingUser) {
-        return createJsonResponse({ result: 'exists', message: 'Пользователь с таким Chat ID уже существует.' });
+        return createJsonResponse({ result: 'exists', message: 'Пользователь с таким номером или Chat ID уже существует.' });
       }
 
       const newRow = Array(headers.length).fill('');
@@ -222,7 +257,9 @@ function doPost(e) {
 
       // Send notification to admin
       if (ADMIN_CHAT_ID) {
-        const notificationText = `<b>Новая заявка!</b>\n\nПользователь оставил заявку в боте.\n<b>Телефон:</b> ${phone}\n<b>Chat ID:</b> ${chatId}`;
+        const isWeb = String(chatId).startsWith('web_');
+        const source = isWeb ? 'с сайта' : 'в боте';
+        const notificationText = `<b>Новая заявка ${source}!</b>\n\nПользователь оставил заявку на хранение.\n<b>Телефон:</b> ${phone}\n<b>ID:</b> ${chatId}`;
         sendMessage(ADMIN_CHAT_ID, notificationText);
       }
       
